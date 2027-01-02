@@ -44,11 +44,11 @@ a sample: Theredic, and latheade thee; but that act and yeaksers ot is the vaure
 
 - It is exact only for models that are sums of per-example statistics: count-based language models, linear and ridge regression, a linear head on a frozen network. The weights of a deep network are not a sum.
 - The ideas are published. Unlearning by updating summations is Cao and Yang, "Towards Making Systems Forget with Machine Unlearning" (IEEE S&P 2015); leave-one-out scoring and hash trees are older. I did not search for this combination and make no claim that it is new.
-- The corpus is 1 MB, so retraining is cheap too. Across six runs removal took 3.7 to 5.9 ms and retraining 65 to 113 ms (12x to 31x). Removal does not grow with the corpus; retraining does.
+- The corpus is 1 MB, so retraining is cheap too. Across seven runs removal took 3.7 to 9.4 ms and retraining 65 to 113 ms (12x to 31x). Removal does not grow with the corpus; retraining does.
 - The damage from the bad shard is small (perplexity 38.95 against 38.81) and top-1 accuracy cannot see it: the two models disagree on 4 held-out tokens. The audit still flags the shard after 7 tokens, because it reads the shard and not the model.
-- This is an easy kind of bad data: 72% of its tokens surprise the rest, against a line at 19%. The line (twice the held-out rate) is a choice, not a derived threshold, and subtle poisoning would pass it.
+- This is an easy kind of bad data: 72% of its tokens surprise the rest, against a line at 19%. The 63 clean shards score 8% to 12% and are each cleared after 129 to 1,138 tokens (printed by a copy of the program with one extra line). The line (twice the held-out rate) is a choice, not a derived threshold, and subtle poisoning would pass it.
 - The proof covers the list of summaries. That the served model is their sum is checked here by re-adding them, not by the proof.
 - "Day" is a step of a simulated week, not wall time. The all-reduce runs in one process over queues.
 - Compiled with `scalac` 3.10.1 and run on JDK 21; the `scala run` line itself is untested here.
 
-**Lines:** 243 of a budget of 250.
+**Lines:** 243 of a budget of 250. Explainer: [`short.mp4`](short.mp4).
