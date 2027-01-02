@@ -28,4 +28,27 @@ p99 latency over a range of 111217 points, one combine: 512 ms bucket
 
 - Build cost is n log n cells. The benchmark uses boxed `Vector[Long]`; a primitive array would be faster still.
 
-**Lines:** 74 of a budget of 120. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: the table that grows
+
+The table no longer has to be built from finished data. `append` adds one value in O(log n) amortised time without rewriting a single cell, so every earlier version of the table is still there to query.
+
+**Result** (same machine, 2027-01-02): Grown one value at a time to 262,144 values, the table is cell for cell the one built in one go; an append costs 1,141 ns.
+
+```
+grown by append: identical to the built table at n = 262144, 1141 ns per append; 16000 queries checked while growing; the table as of value 1000 still answers
+```
+
+**Teaches:** persistent (immutable) data, pattern matching with guards, `Vector.tabulate`, `lift`.
+
+**How it works**
+
+- A cell to the right of a midpoint is the previous cell combined with the new value: one `|+|`.
+- A cell to the left of a midpoint folds values that arrive after it, so a left half is written when its last value arrives, all h cells at once. That is h work once every 2h appends, per level.
+- A query only ever reads a left-half cell whose block already has a value on the right, so every query is valid at every moment.
+- Rows are only ever extended. The table as it stood after value 1000 is an ordinary value and still answers queries after 1000 more appends.
+
+**Notes**
+
+- The 1,141 ns is mostly the cost of rebuilding the outer `Vector` of 18 rows on each append; it is the price of keeping every version.
+
+**Lines:** 106 of a budget of 120 (iteration 1 was 74 of 120). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
