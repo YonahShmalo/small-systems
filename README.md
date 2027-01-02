@@ -38,3 +38,11 @@ Each project then took one more step, built on its own first version.
 | [ckpt](11-ckpt) | prove one layer with six hashes | One layer of 64 is fetched and proven against the root with 6 hashes (192 bytes); the proof is rejected against the other checkpoint and with one bit changed. |
 | [gpuq](12-gpuq) | urgent jobs cut in | With one job in twenty urgent, preemption takes their p99 wait from 1h17m to zero; the GPU-hours redone are 10.4%, 5.5% and 0.7% for checkpoints every hour, 10 minutes and minute. |
 
+
+## 13: the sum
+
+One more project puts the ideas together.
+
+| Project | Language | The one idea | Measured |
+|---|---|---|---|
+| [sum](13-sum) | Scala | Make the model a sum of one summary per shard, and a bad shard comes out by subtraction: found by the rest of the data, removed in milliseconds, proven gone, nothing retrained. | A shuffled shard of 64 is flagged after 7 tokens and removed in 4.9 ms; the result is bit for bit the model retrained without it (65 ms). |
