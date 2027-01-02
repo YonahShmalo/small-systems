@@ -1,7 +1,11 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+#include <deque>
+#include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,6 +51,38 @@ struct Seq {                                    // a sequence's cache: a page ta
     const float* at(int i) const { return pool->at(blocks[i / B].b) + (i % B) * pool->d; }
 };
 
+using u64 = uint64_t;
+u64 mix(u64 h, u64 x) { h = (h ^ x) * 0x9E3779B97F4A7C15; h = (h ^ h >> 32) * 0xBF58476D1CE4E5B9; return h ^ h >> 29; }
+
+// Iteration 2: equal prefixes find each other. A full block is named by the hash of every token up
+// to its end, so one name stands for a whole prefix. A new prompt is hashed block by block and adopts
+// each block the cache already knows; the model runs only from the first miss. Two requests that
+// never met share memory. The cache holds a Ref, so a cached block lives until trim() lets it go.
+struct Cache {
+    std::unordered_map<u64, Ref> known;
+    int prefill(Seq& s, std::span<const int> toks) {            // returns the tokens that had to be computed
+        u64 h = 0;
+        size_t i = 0;
+        for (; i + B <= toks.size(); i += B) {
+            u64 g = h;
+            for (int t : toks.subspan(i, B)) g = mix(g, t);
+            auto it = known.find(g);
+            if (it == known.end()) break;
+            s.blocks.push_back(it->second); s.n += B; h = g;
+        }
+        int adopted = i;
+        std::vector<float> kv(s.pool->d);
+        for (; i < toks.size(); i++) {
+            h = mix(h, toks[i]);
+            for (auto& v : kv) v = h % 1000003;                 // stands in for the model: depends on the whole prefix
+            s.push(kv.data());
+            if (s.n % B == 0) known.try_emplace(h, s.blocks.back());
+        }
+        return toks.size() - adopted;
+    }
+    void trim() { std::erase_if(known, [](auto& e) { return !e.second.shared(); }); }   // drop what no request is using
+};
+
 int main() {
     const int d = 64, prompt = 1000, forks = 64, gen = 50, total = 8192;
     Pool pool(total, d);
@@ -83,4 +119,30 @@ int main() {
     for (int r = 0; r < 100000; r++) { Seq f = s; tables += f.blocks.size(); }
     double fork = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / 100000;
     printf("push %.0f ns per token (%d floats); fork of a %d-token sequence %.0f ns: a page table of %zu entries, 0 KV bytes\n", ns, d, len, fork, tables / 100000);
+
+    Cache cache;
+    u64 seed = 1;
+    auto rnd = [&] { return seed = mix(seed, 0x2545F4914F6CDD1D); };
+    std::vector<std::vector<int>> systems(4);                   // four system prompts of 1000 tokens
+    for (auto& p : systems) for (int i = 0; i < 1000; i++) p.push_back(rnd() % 50000);
+    std::deque<Seq> live;                                       // 16 requests in flight
+    long all = 0, computed = 0, trims = 0;
+    for (int r = 0; r < 1000; r++) {
+        auto toks = systems[rnd() % 4];
+        for (int i = 0, m = 50 + rnd() % 150; i < m; i++) toks.push_back(rnd() % 50000);
+        if (pool.free.size() < 256) cache.trim(), trims++;
+        live.emplace_back(pool);
+        computed += cache.prefill(live.back(), toks);
+        all += toks.size();
+        u64 h = 0;
+        for (size_t i = 0; i < toks.size(); i++) assert(live.back().at(i)[d - 1] == float((h = mix(h, toks[i])) % 1000003));
+        if (live.size() > 16) live.pop_front();
+    }
+    printf("1000 prompts over 4 system prompts: the model computed %ld of %ld tokens, %.0f%% were adopted from blocks other requests left; every token reads back right\n",
+           computed, all, 100.0 * (all - computed) / all);
+    live.clear();
+    size_t kept = cache.known.size();
+    cache.trim();
+    assert(cache.known.empty() && pool.free.size() + s.blocks.size() == size_t(total));
+    printf("cache trimmed %ld times under pressure; at the end %zu cached blocks were released and the pool is whole again\n", trims, kept);
 }

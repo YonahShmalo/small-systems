@@ -29,4 +29,29 @@ push 7 ns per token (64 floats); fork of a 4096-token sequence 308 ns: a page ta
 
 - Also run clean under `-fsanitize=address,undefined`.
 
-**Lines:** 86 of a budget of 200. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: equal prefixes find each other
+
+Name each full block by a hash of every token up to its end. A new prompt is hashed block by block and adopts each block the cache already knows, so requests that never met share memory and the model runs only from the first miss.
+
+**Result** (same machine, 2027-01-02): Over 1,000 prompts built on 4 system prompts, 88% of prompt tokens were adopted from blocks earlier requests left behind.
+
+```
+1000 prompts over 4 system prompts: the model computed 137129 of 1125161 tokens, 88% were adopted from blocks other requests left; every token reads back right
+cache trimmed 1 times under pressure; at the end 799 cached blocks were released and the pool is whole again
+```
+
+**Teaches:** `std::span`, `std::unordered_map::try_emplace`, `std::erase_if`, ownership as policy (the cache holds a `Ref`).
+
+**How it works**
+
+- The hash is chained, so a block's name stands for its whole prefix and a lookup can stop at the first miss.
+- The cache owns a `Ref` to each block it knows. A cached block therefore outlives its request with no extra bookkeeping.
+- `trim` drops the entries no live request shares. The `Ref` destructor does the rest, which is the whole eviction policy.
+- Every token of every prompt is read back and checked against a value derived from its full prefix.
+
+**Notes**
+
+- Names are 64-bit hashes; a production cache would use a wider hash or compare tokens.
+- Also run clean under `-fsanitize=address,undefined`.
+
+**Lines:** 148 of a budget of 200 (iteration 1 was 86 of 200). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
