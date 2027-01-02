@@ -32,9 +32,13 @@ func trace(n int, load float64) []*Job {
 
 // Inside the bubble the clock is fake: it jumps ahead whenever every goroutine is blocked, so
 // weeks of cluster time run in milliseconds and the same trace gives the same answer every time.
-func simulate(t *testing.T, p Policy, load float64) (util float64, wait []time.Duration) {
+func simulate(t *testing.T, p Policy, load float64, urgent bool) (util float64, wait []time.Duration, js []*Job) {
 	synctest.Test(t, func(t *testing.T) {
-		js, submit, t0 := trace(5000, load), make(chan *Job), time.Now()
+		var submit, t0 = make(chan *Job), time.Now()
+		js = trace(5000, load)
+		for _, j := range js {
+			j.Urgent = urgent && j.ID%20 == 0 && j.GPUs <= 8
+		}
 		go func() {
 			for _, j := range js {
 				time.Sleep(time.Until(t0.Add(j.Arrive)))
@@ -50,7 +54,7 @@ func simulate(t *testing.T, p Policy, load float64) (util float64, wait []time.D
 		for _, j := range js {
 			work += time.Duration(j.GPUs) * j.Dur
 			wait = append(wait, j.Start.Sub(j.Queued))
-			if !j.Promise.IsZero() && j.Start.After(j.Promise) {
+			if !urgent && !j.Promise.IsZero() && j.Start.After(j.Promise) {
 				t.Errorf("job %d was promised %v and started %v", j.ID, j.Promise.Sub(t0), j.Start.Sub(t0))
 			}
 		}
@@ -62,7 +66,7 @@ func simulate(t *testing.T, p Policy, load float64) (util float64, wait []time.D
 					used += k.GPUs
 				}
 			}
-			if used > gpus {
+			if !urgent && used > gpus {
 				t.Fatalf("%d GPUs in use at %v", used, j.Start.Sub(t0))
 			}
 		}
@@ -75,7 +79,7 @@ func simulate(t *testing.T, p Policy, load float64) (util float64, wait []time.D
 func TestQueue(t *testing.T) {
 	for _, load := range []float64{0.7, 0.9} {
 		for _, p := range []Policy{FIFO{}, Backfill{}} {
-			u, w := simulate(t, p, load)
+			u, w, _ := simulate(t, p, load, false)
 			var mean time.Duration
 			for _, x := range w {
 				mean += x / time.Duration(len(w))
@@ -83,6 +87,31 @@ func TestQueue(t *testing.T) {
 			t.Logf("offered load %.1f %-10T %4.1f%% of GPU-hours used, wait mean %v, p50 %v, p99 %v", load, p, 100*u,
 				mean.Round(time.Minute), w[len(w)/2].Round(time.Second), w[len(w)*99/100].Round(time.Minute))
 		}
+	}
+}
+
+// Iteration 2: one job in twenty is urgent. Priority alone puts it at the head of the queue;
+// preemption also clears room for it, at the cost of the victims' work since their last checkpoint.
+func TestUrgent(t *testing.T) {
+	for _, p := range []Policy{Backfill{}, Urgent{Every: time.Hour}, Urgent{Every: 10 * time.Minute}, Urgent{Every: time.Minute}} {
+		u, _, js := simulate(t, p, 0.9, true)
+		var w []time.Duration
+		var lost, work, other time.Duration
+		for _, j := range js {
+			lost, work = lost+time.Duration(j.GPUs)*j.Lost, work+time.Duration(j.GPUs)*j.Dur
+			if j.Urgent {
+				w = append(w, j.End.Add(-j.Dur).Sub(j.Queued))
+			} else {
+				other += j.End.Sub(j.Queued) / 4750
+			}
+		}
+		slices.Sort(w)
+		name := "priority only"
+		if p, ok := p.(Urgent); ok {
+			name = "preempt, checkpoint every " + p.Every.String()
+		}
+		t.Logf("%-36s urgent wait p50 %v, p99 %v; %.1f%% of GPU-hours redone; others finish in %v on average; %.1f%% used",
+			name, w[len(w)/2].Round(time.Second), w[len(w)*99/100].Round(time.Minute), 100*float64(lost)/float64(work), other.Round(time.Minute), 100*u)
 	}
 }
 

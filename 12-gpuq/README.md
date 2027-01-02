@@ -34,4 +34,31 @@ ok  	gpuq	0.225s
 
 - Utilisation is measured over the whole run, including the tail after the last arrival, so it sits below the offered load.
 
-**Lines:** 194 of a budget of 300. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: urgent jobs cut in
+
+An urgent job at the head of the queue may stop running work. A stopped job resumes from its last checkpoint, so the checkpoint interval is the price of preemption.
+
+**Result** (same machine, 2027-01-02): With one job in twenty urgent, preemption takes their p99 wait from 1h17m to zero; the GPU-hours redone are 10.4%, 5.5% and 0.7% for checkpoints every hour, 10 minutes and minute.
+
+```
+priority only                        urgent wait p50 0s, p99 1h17m0s; 0.0% of GPU-hours redone; others finish in 59m0s on average; 66.6% used
+preempt, checkpoint every 1h0m0s     urgent wait p50 0s, p99 0s; 10.4% of GPU-hours redone; others finish in 1h17m0s on average; 64.7% used
+preempt, checkpoint every 10m0s      urgent wait p50 0s, p99 0s; 5.5% of GPU-hours redone; others finish in 1h10m0s on average; 67.7% used
+preempt, checkpoint every 1m0s       urgent wait p50 0s, p99 0s; 0.7% of GPU-hours redone; others finish in 1h0m0s on average; 69.5% used
+```
+
+**Teaches:** optional interfaces (a type assertion), struct embedding, one `context` per goroutine, `cmp.Compare`.
+
+**How it works**
+
+- `Urgent` embeds `Backfill` and adds `Evict`. `Run` asks whether its policy is also a `Preemptor` and, if so, cancels the jobs it names.
+- Each running job has its own context; cancelling it is how the scheduler takes GPUs back.
+- Victims are the running jobs with the fewest unsaved GPU-hours. A victim keeps the work up to its last checkpoint and is queued again.
+- The fake clock makes the three checkpoint intervals exactly comparable on the same 5,000 jobs.
+
+**Notes**
+
+- Most of the redone work comes from whole-cluster jobs: when one 64-GPU job holds everything, a 1-GPU urgent job has no other victim.
+- Priority without preemption already gives urgent jobs a median wait of zero; preemption buys the tail.
+
+**Lines:** 284 of a budget of 300 (iteration 1 was 194 of 300). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
