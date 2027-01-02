@@ -30,6 +30,17 @@ def run(ok: LazyList[Boolean], tau: Double, alpha: Double): (Verdict, Int, Int) 
             .map((n, k) => (decide(n, k, tau, alpha), n, k))
   s.find(_._1 != Verdict.Open).getOrElse(s.last)
 
+// Iteration 2: which of two models is better? Ask both the same question. A pair where they agree
+// says nothing. Among pairs where exactly one is right, "it was A" is a fair coin if the models are
+// equally good, so the same `run` with tau = 1/2, fed only the disagreements, settles it.
+// Below: B is wrong less often. Above: A is. Returns the verdict and the questions it took.
+def duel(a: LazyList[Boolean], b: LazyList[Boolean], alpha: Double): (Verdict, Int) =
+  val d = a.zip(b).zipWithIndex.collect { case ((x, y), i) if x != y => (y, i + 1) }
+  if d.isEmpty then (Verdict.Open, a.size)
+  else
+    val (v, n, _) = run(d.map(_._1), 0.5, alpha)
+    (v, if v == Verdict.Open then a.size else d(n - 1)._2)
+
 // an unreliable gate: adds two numbers, wrong with probability p
 def noisy(p: Double, r: util.Random)(q: String): String =
   val s = q.split('+').map(_.toInt).sum
@@ -53,3 +64,13 @@ def noisy(p: Double, r: util.Random)(q: String): String =
     val wrong = runs.count(_._1 == (if p < tau then Verdict.Above else Verdict.Below))
     val open = runs.count(_._1 == Verdict.Open)
     println(f"true error $p%.2f: mean ${runs.map(_._2).sum / 2000}%5d calls (fixed plan $fixed), wrong $wrong, open $open of 2000")
+
+  val (ma, mb) = (noisy(0.06, util.Random(3)), noisy(0.03, util.Random(4)))
+  val qs = tests.to(LazyList)
+  val (w, asked) = duel(qs.map((q, a) => ma(q) == a), qs.map((q, a) => mb(q) == a), alpha)
+  println(s"duel on the frozen set, A wrong 6% vs B wrong 3%: verdict $w (B better) after $asked questions")
+  def coin(p: Double) = LazyList.continually(r.nextDouble() >= p).take(200_000)
+  for (pa, pb) <- List((0.10, 0.02), (0.06, 0.03), (0.05, 0.04), (0.05, 0.05)) do
+    val runs = Vector.fill(400)(duel(coin(pa), coin(pb), alpha))
+    val (b, a) = (runs.count(_._1 == Verdict.Below), runs.count(_._1 == Verdict.Above))
+    println(f"A $pa%.2f vs B $pb%.2f: mean ${runs.map(_._2).sum / 400}%6d questions; B better $b, A better $a, open ${400 - a - b} of 400")

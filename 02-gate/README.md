@@ -34,4 +34,32 @@ true error 0.40: mean    30 calls (fixed plan 3745), wrong 0, open 0 of 2000
 
 - Sequential testing is not free: within 0.02 of the threshold it needs about 2.5x the calls of a fixed plan sized for that gap (8,639 and 9,728 against 3,745). Far from the threshold it needs 30 to 963.
 
-**Lines:** 55 of a budget of 180. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: which model is better?
+
+Comparing two models needs no new statistics. Ask both the same questions, drop the ones where they agree, and feed the disagreements to the same sequential test with the line at one half.
+
+**Result** (same machine, 2027-01-02): B (3% wrong) is shown to beat A (6% wrong) after 1,291 questions on the frozen set; across 1,600 simulated duels the only wrong verdict was 1 of 400 between equal models.
+
+```
+duel on the frozen set, A wrong 6% vs B wrong 3%: verdict Below (B better) after 1291 questions
+A 0.10 vs B 0.02: mean    320 questions; B better 400, A better 0, open 0 of 400
+A 0.06 vs B 0.03: mean   2392 questions; B better 400, A better 0, open 0 of 400
+A 0.05 vs B 0.04: mean  30661 questions; B better 400, A better 0, open 0 of 400
+A 0.05 vs B 0.05: mean 199500 questions; B better 0, A better 1, open 399 of 400
+```
+
+**Teaches:** `LazyList` `zip`/`collect`, partial functions with guards, reuse by composition.
+
+**How it works**
+
+- If the models are equally good then, among the questions where exactly one is right, which one it is is a fair coin.
+- `duel` zips the two lazy streams, keeps the disagreements and calls the iteration-1 `run` with tau = 0.5. Neither model is called once the verdict is in.
+- Agreeing pairs carry no information about which is better, so the cost is driven by how often the models disagree and by how lopsided those disagreements are.
+
+**Notes**
+
+- Close models are expensive: 5% against 4% took 30,661 questions on average.
+- Between equal models either verdict is wrong, so the bound is 2 x alpha = 10%; 399 of 400 such duels correctly stayed open through 200,000 questions.
+- The whole run now takes about 80 s, nearly all of it the equal-models case.
+
+**Lines:** 76 of a budget of 180 (iteration 1 was 55 of 180). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
