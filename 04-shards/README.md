@@ -31,4 +31,23 @@ n = 1e9: 8 ns per shuffled index, 0 bytes of index
 
 - `read` sleeps 1 ms to stand in for an object-store GET, so the 453,601 samples/s figure measures the loader under that simulated latency, not a disk.
 
-**Lines:** 105 of a budget of 180. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: the seen-set in one integer
+
+Run the Feistel rounds backwards and the shuffle has an inverse: the position at which a given sample is served. "Have we already trained on this sample this epoch?" becomes one comparison with the cursor.
+
+**Result** (same machine, 2027-01-02): For 1e9 samples the set of everything seen so far is one `long`, and asking it costs 11 ns; a bitmap would be 125 MB.
+
+```
+inverse checked on 7 sizes; shard 3 pulled at position 123456: 6430 of its 10540 samples had gone out, the same 6430 the loader's own output shows
+n = 1e9: "seen this epoch?" costs 11 ns and one long, where a bitmap would be 125 MB
+```
+
+**Teaches:** the same loop run in reverse, `assert` with messages.
+
+**How it works**
+
+- A round maps (l, r) to (r, l ^ f(r)). Its inverse maps (l, r) to (r ^ f(l), l), so `at` is `perm` with the rounds in reverse order, and cycle walking works the same way backwards.
+- Sample g has been served exactly when `at(g) < cursor`.
+- If a shard is pulled mid-epoch (see `lineage`), the same test says which of its samples had already gone out: 6,430 of shard 3's 10,540 at position 123,456, matching the loader's own output exactly.
+
+**Lines:** 133 of a budget of 180 (iteration 1 was 105 of 180). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.

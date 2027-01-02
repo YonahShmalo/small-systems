@@ -25,6 +25,21 @@ public class Shards {
         return i;
     }
 
+    // Iteration 2: run the rounds backwards and perm has an inverse, the position at which sample g
+    // is served. "Have we already trained on g this epoch?" is then at(g) < cursor: the set of seen
+    // samples, however large, is the cursor itself. If a shard is pulled mid-epoch, the same test
+    // says which of its samples had already gone out, with no log to search.
+    static long at(long g, long n, long seed) {
+        int b = (65 - Long.numberOfLeadingZeros(n - 1)) / 2;
+        long m = (1L << b) - 1;
+        do {
+            long l = g >>> b, r = g & m;
+            for (int k = 3; k >= 0; k--) { long t = r ^ mix(l, seed + k) & m; r = l; l = t; }
+            g = l << b | r;
+        } while (g >= n);
+        return g;
+    }
+
     static Loc locate(long[] start, long g) {
         int s = Arrays.binarySearch(start, g);
         if (s < 0) s = -s - 2;
@@ -101,5 +116,18 @@ public class Shards {
         }
         assert x != 0;
         System.out.printf("n = 1e9: %.0f ns per shuffled index, 0 bytes of index%n", (System.nanoTime() - t0) / (double) reps);
+
+        for (long k : new long[]{1, 2, 3, 10, 1000, 65536, 1_000_003})
+            for (long i = 0; i < k; i++) assert at(perm(i, k, 42), k, 42) == i : k;
+        long cursor = 123_456, out = 0, logged = 0;         // shard 3 is pulled after 123,456 samples
+        for (long g = start[3]; g < start[4]; g++) if (at(g, n, 7) < cursor) out++;
+        for (int i = 0; i < cursor; i++) if (got.get(i) >= start[3] && got.get(i) < start[4]) logged++;
+        assert out == logged;
+        System.out.printf("inverse checked on 7 sizes; shard 3 pulled at position %d: %d of its %d samples had gone out, the same %d the loader's own output shows%n", cursor, out, start[4] - start[3], logged);
+        for (int rep = 0; rep < 2; rep++) {
+            t0 = System.nanoTime();
+            for (long g = 0; g < reps; g++) x += at(g, N, 1);
+        }
+        System.out.printf("n = 1e9: \"seen this epoch?\" costs %.0f ns and one long, where a bitmap would be 125 MB%n", (System.nanoTime() - t0) / (double) reps);
     }
 }
