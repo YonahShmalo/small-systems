@@ -31,4 +31,27 @@ source 17 flows into 117616 of 1000000 artifacts; any (source, artifact) query i
 - Storing the rows in random order instead of graph order makes the same pass 1.8x slower.
 - Without `-march=native` the vector type is lowered to SSE2 and the two versions run at the same speed.
 
-**Lines:** 100 of a budget of 250. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: a new edge costs what it changes
+
+Lineage keeps growing. Bits only ever turn on, so adding an edge matters only if the parent carries a bit the child lacks; the change then moves down to the children and stops wherever nothing is new.
+
+**Result** (same machine, 2027-01-02): A new edge costs 42 microseconds against 70 ms for recomputing the graph (1,652x), and after 20,000 insertions the bits equal a full pass exactly.
+
+```
+20000 edges added one at a time: bit for bit what a full pass over the new graph gives; 6% changed nothing, 182.9 rows changed per edge on average
+one new edge: 42 us; recomputing instead: 70 ms (1652x)
+```
+
+**Teaches:** structured bindings, a worklist, pointer arithmetic over flat rows.
+
+**How it works**
+
+- `link` ORs the parent's row into the child's and notes whether any bit was new.
+- If none was, it stops. Otherwise the child's own children are queued for the same test.
+- After 20,000 edges the rows are compared with a fresh pass over the enlarged graph: identical.
+
+**Notes**
+
+- On this graph only 6% of new edges changed nothing, and an edge changed 183 rows on average, so the saving comes from the wave being small, not from it being absent.
+
+**Lines:** 143 of a budget of 250 (iteration 1 was 100 of 250). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
