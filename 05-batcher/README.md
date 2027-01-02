@@ -34,4 +34,34 @@ load 0.80 continuous  75.4% of slots used, latency p50      14 p99     267 steps
 - At 80% offered load the median wait is 14 steps (continuous) against 80,611 (static, which cannot keep up).
 - The engine replays a trace: all requests are posted before it starts, each stamped with its arrival step.
 
-**Lines:** 82 of a budget of 280. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: serve whoever has had least
+
+Nobody knows how long a request will run, but with heavy-tailed lengths the past predicts the future. Each step, run the sequences that have received the fewest tokens so far and park the rest.
+
+**Result** (same machine, 2027-01-02): At 105% load the median latency stays at 13 steps (the median request is 13 tokens long) where first-come-first-served gives 621; the mean falls from 491 to 53.
+
+```
+load 0.80 first come         mean latency     30, p50    14, p99    267, slowest   2054 steps
+load 0.80 least served first mean latency     29, p50    13, p99    274, slowest   2518 steps
+load 0.95 first come         mean latency     48, p50    28, p99    287, slowest   2133 steps
+load 0.95 least served first mean latency     31, p50    13, p99    290, slowest   5138 steps
+load 1.00 first come         mean latency    181, p50   182, p99    447, slowest   2375 steps
+load 1.00 least served first mean latency     40, p50    13, p99    316, slowest  15363 steps
+load 1.05 first come         mean latency    491, p50   621, p99    876, slowest   2776 steps
+load 1.05 least served first mean latency     53, p50    13, p99    350, slowest  17914 steps
+```
+
+**Teaches:** `enum`, `Comparator` chains, `subList`.
+
+**How it works**
+
+- `LEAST` admits every arrived request and sorts the live set by tokens received; the first B get a token this step.
+- A request that has already produced many tokens probably has many more to go (a decreasing hazard rate), so this approximates shortest-remaining-first without knowing any length.
+- Parking a sequence means keeping its KV cache, which is what `pages` is for.
+
+**Notes**
+
+- The long requests pay: the slowest one takes 17,914 steps instead of 2,776 at 105% load.
+- Below saturation it barely matters (mean 30 against 29 at 80% load).
+
+**Lines:** 90 of a budget of 280 (iteration 1 was 82 of 280). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
