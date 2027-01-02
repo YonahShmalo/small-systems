@@ -31,6 +31,27 @@ public class Ring {
         return x;
     }
 
+    // Iteration 2: don't look at the other side's counter until you must. Each thread keeps a private
+    // copy of the other's counter next to its own and reads the real one only when the copy says
+    // full (or empty). The copy can be behind but never ahead, so the worst it does is make us look.
+    static final class Lazy extends Ring {
+        Lazy(int size) { super(size, 16, true); }
+        @Override boolean offer(long x) {
+            long t = (long) C.get(c, T);
+            if (t - c[T + 1] == buf.length && t - (c[T + 1] = (long) C.getAcquire(c, H)) == buf.length) return false;
+            buf[(int) t & mask] = x;
+            C.setRelease(c, T, t + 1);
+            return true;
+        }
+        @Override long poll() {
+            long h = (long) C.get(c, H);
+            if (h == c[H - 1] && h == (c[H - 1] = (long) C.getAcquire(c, T))) return -1;
+            long x = buf[(int) h & mask];
+            C.setRelease(c, H, h + 1);
+            return x;
+        }
+    }
+
     // send 0 .. n-1; the consumer demands them in order, so a lost, repeated or reordered message fails
     static double check(Ring r, long n, long limitMs) throws InterruptedException {
         long[] bad = {0}, seen = {0};
@@ -55,12 +76,13 @@ public class Ring {
     public static void main(String[] a) throws Exception {
         long n = 200_000_000L;
         check(new Ring(1 << 16, 16, true), 50_000_000, 60_000);      // warm up the JIT
-        double[] far = new double[5], near = new double[5];          // alternate the two layouts; report medians
+        double[] far = new double[5], near = new double[5], lazy = new double[5];   // alternate; report medians
         for (int i = 0; i < 5; i++) {
             far[i] = check(new Ring(1 << 16, 16, true), n, 600_000);
             near[i] = check(new Ring(1 << 16, 1, true), n, 600_000);
+            lazy[i] = check(new Lazy(1 << 16), n, 600_000);
         }
-        Arrays.sort(far); Arrays.sort(near);
+        Arrays.sort(far); Arrays.sort(near); Arrays.sort(lazy);
         System.out.printf("ring: %d messages checked in order, 0 lost or reordered%n", 10 * n);
         System.out.printf("median of 5 runs: %.0f M msgs/s with the counters 128 bytes apart, %.0f M msgs/s on one cache line%n", far[2] / 1e6, near[2] / 1e6);
 
@@ -70,6 +92,8 @@ public class Ring {
         p.start();
         for (long i = 0; i < m; i++) assert q.take() == i;
         System.out.printf("ArrayBlockingQueue<Long>: %.0f M msgs/s%n", m / ((System.nanoTime() - t0) / 1e9) / 1e6);
+
+        System.out.printf("each side caching the other's counter: %.0f M msgs/s (median of 5), another %d messages checked in order%n", lazy[2] / 1e6, 5 * n);
 
         double d = check(new Ring(1 << 16, 16, false), n, 20_000);   // same code, ordering removed
         System.out.println(d < 0 ? "without acquire/release: consumer stuck after " + (long) (-d - 1) + " messages"
