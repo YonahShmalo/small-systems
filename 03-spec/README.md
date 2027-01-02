@@ -34,4 +34,27 @@ draft mix 1.0: mean 1 - TV = 0.397, 1.71 tokens per target call (k = 4)
 
 - The two models are random 12-token Markov chains, not neural networks. The algebra does not care.
 
-**Lines:** 95 of a budget of 220. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: drafts all the way down
+
+Because speculative sampling is exact, its output is a legitimate draft for a bigger model. A tiny model drafts for a middle one, and the middle one's verified tokens are the draft the target checks.
+
+**Result** (same machine, 2027-01-02): With a tiny model underneath, the middle model is called 0.381 times per target token instead of 1.131, the target just as often (0.282), and the output is still the target's distribution.
+
+```
+cascade tiny -> middle -> target, 1000000 tokens: bigram distance to direct 0.0054 (noise floor 0.0048)
+per target token: middle drafts alone 0.283 target calls + 1.131 middle calls; with the tiny model under it 0.282 + 0.381
+```
+
+**Teaches:** recursion that threads state and a counter, default arguments, `flatMap` over lazy streams.
+
+**How it works**
+
+- `take` gathers k tokens from the middle model by running iteration 1's `draft` and `verify` with the tiny model as draft, and counts its calls to the middle model.
+- `cascade` verifies those k tokens against the target with q = the middle model. That is valid because the tokens are distributed exactly as the middle model would have produced them.
+- The bigram distance to direct sampling is 0.0054 against a noise floor of 0.0048, the same as the two-model version.
+
+**Notes**
+
+- Surplus tokens from the inner step are dropped, which wastes a little work and does not affect exactness.
+
+**Lines:** 124 of a budget of 220 (iteration 1 was 95 of 220). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.

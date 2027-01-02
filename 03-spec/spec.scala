@@ -51,6 +51,27 @@ def spec(p: Model, q: Model, k: Int, x0: Int, r0: Rng): LazyList[List[Int]] =
     Some((zs, (zs.last, r2)))
   }
 
+// Iteration 2: drafts all the way down. What spec emits is distributed exactly as its target, so
+// those tokens are a legitimate draft for a bigger target: tiny t drafts for middle m, and m's
+// verified tokens are then checked by p with q = m. `take` gathers k such tokens from context x
+// and counts its calls to m; drafting them directly would have cost k calls.
+def take(m: Model, t: Model, k: Int, x: Int, r: Rng, calls: Int = 0): (List[Int], Rng, Int) =
+  if k == 0 then (Nil, r, calls)
+  else
+    val (ys, r1) = draft(t, x, k, r)
+    val (zs, r2) = verify(m, t, x, ys, r1)
+    val got = zs.take(k)
+    val (rest, r3, c) = take(m, t, k - got.size, got.last, r2, calls + 1)
+    (got ::: rest, r3, c)
+
+// (tokens, calls to m) per call to the target
+def cascade(p: Model, m: Model, t: Model, k: Int, x0: Int, r0: Rng): LazyList[(List[Int], Int)] =
+  LazyList.unfold((x0, r0)) { (x, r) =>
+    val (ys, r1, calls) = take(m, t, k, x, r)
+    val (zs, r2) = verify(p, m, x, ys, r1)
+    Some(((zs, calls), (zs.last, r2)))
+  }
+
 def direct(p: Model, x0: Int, r0: Rng): LazyList[Int] =
   LazyList.unfold((x0, r0)) { (x, r) => val (u, r1) = r.u; val y = sample(p(x), u); Some((y, (y, r1))) }
 
@@ -93,3 +114,11 @@ def bigrams(xs: Iterator[Int], v: Int, n: Int): Dist =
     val calls = spec(p, q, 4, 0, Rng(5)).take(100_000)
     val kept = 1 - (0 until v).map(x => tv(p(x), q(x))).sum / v
     println(f"draft mix $l%.1f: mean 1 - TV = $kept%.3f, ${calls.map(_.size).sum / 100_000.0}%.2f tokens per target call (k = 4)")
+
+  val (m, t) = (mix(0.3), mix(0.5))
+  val d = bigrams(cascade(p, m, t, 4, 0, Rng(7)).flatMap(_._1).iterator, v, n)
+  println(f"cascade tiny -> middle -> target, $n tokens: bigram distance to direct ${tv(d, b)}%.4f (noise floor ${tv(b, c)}%.4f)")
+  val two = spec(p, m, 4, 0, Rng(8)).take(100_000).map(_.size).sum.toDouble
+  val three = cascade(p, m, t, 4, 0, Rng(8)).take(100_000)
+  val (tok, mid) = (three.map(_._1.size).sum.toDouble, three.map(_._2).sum.toDouble)
+  println(f"per target token: middle drafts alone ${100_000 / two}%.3f target calls + ${400_000 / two}%.3f middle calls; with the tiny model under it ${100_000 / tok}%.3f + ${mid / tok}%.3f")
