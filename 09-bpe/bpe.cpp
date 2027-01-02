@@ -105,6 +105,37 @@ std::vector<u64> naive(Words ws, int merges) {                      // the textb
     return out;
 }
 
+// Iteration 2: the encoder replays the training. Training fixed an order of merges; a pair's rank
+// is its place in that order. To encode a word, keep merging its lowest-ranked pair until no pair
+// has a rank. On the training text this must arrive at the trainer's own final state, token for
+// token. Text is skewed, so remembering whole words answers most lookups without any merging.
+struct Encoder {
+    Map<int> rank;                                                  // pair -> 1 + index of its merge, 0 if none
+    std::vector<std::string> vocab;                                 // token -> the bytes it stands for
+    std::unordered_map<std::string, std::vector<int>> cache;
+    long hits = 0;
+    explicit Encoder(const std::vector<u64>& merges) {
+        for (int c = 0; c < 256; c++) vocab.push_back(std::string(1, char(c)));
+        for (u64 k : merges) rank[k] = vocab.size() - 255, vocab.push_back(vocab[k >> 32] + vocab[unsigned(k)]);
+    }
+    const std::vector<int>& word(const std::string& w) {
+        auto [it, fresh] = cache.try_emplace(w);
+        std::vector<int>& s = it->second;
+        if (!fresh) return hits++, s;
+        for (unsigned char c : w) s.push_back(c);
+        for (;;) {
+            int best = 0, a = 0, b = 0;
+            for (size_t i = 0; i + 1 < s.size(); i++)
+                if (int r = rank[K(s[i], s[i + 1])]; r && (!best || r < best)) best = r, a = s[i], b = s[i + 1];
+            if (!best) return s;
+            size_t o = 0;
+            for (size_t i = 0; i < s.size(); i++)
+                if (i + 1 < s.size() && s[i] == a && s[i + 1] == b) s[o++] = 255 + best, i++; else s[o++] = s[i];
+            s.resize(o);
+        }
+    }
+};
+
 template <class F> double secs(F f) {
     auto t0 = std::chrono::steady_clock::now();
     f();
@@ -116,7 +147,8 @@ int main(int argc, char** argv) {
     std::ifstream in(argv[1]);
     std::map<std::string, long> count;
     long bytes = 0;
-    for (std::string s; in >> s; bytes += s.size()) count[s]++;
+    std::vector<std::string> text;
+    for (std::string s; in >> s; bytes += s.size()) count[s]++, text.push_back(s);
     Words ws;
     for (auto& [s, f] : count) ws.push_back({std::vector<int>(s.begin(), s.end()), f});
     for (auto& [s, f] : ws) for (int& x : s) x &= 255;
@@ -133,4 +165,22 @@ int main(int argc, char** argv) {
     long tokens = 0;
     double t = secs([&] { x = train(ws, 20000, &tokens); });
     printf("%zu merges in %.2f s (%.0f merges/s); corpus is now %ld tokens, %.2f bytes per token\n", x.size(), t, x.size() / t, tokens, double(bytes) / tokens);
+
+    Encoder enc(x);
+    long again = 0;
+    for (auto& [w, f] : count) {
+        std::string back;
+        for (int tok : enc.word(w)) back += enc.vocab[tok];
+        assert(back == w);
+        again += f * enc.word(w).size();
+    }
+    assert(again == tokens);
+    printf("encoder on the training text: %ld tokens, exactly the trainer's final state; every one of %zu words decodes back to itself\n", again, count.size());
+    long out = 0;
+    enc.cache.clear(), enc.hits = 0;
+    double cached = secs([&] { for (auto& w : text) out += enc.word(w).size(); });
+    double hit = 100.0 * enc.hits / text.size();
+    double cold = secs([&] { for (auto& w : text) enc.cache.clear(), out += enc.word(w).size(); });
+    assert(out == 2 * tokens);
+    printf("%zu words in order: %.0f MB/s with the word cache (%.0f%% of lookups hit it), %.1f MB/s without\n", text.size(), bytes / 1e6 / cached, hit, bytes / 1e6 / cold);
 }

@@ -31,4 +31,27 @@ incremental 0.034 s, naive 3.82 s: 111x faster
 - Run to exhaustion it performs 16,286 merges in 0.07 s and reaches 4.12 bytes per token.
 - Also run clean under `-fsanitize=address,undefined`.
 
-**Lines:** 136 of a budget of 350. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: the encoder replays the training
+
+Training fixed an order of merges. To encode a word, keep merging its lowest-ranked pair until none is left; on the training text this must land exactly on the trainer's own final state.
+
+**Result** (same machine, 2027-01-02): Encoding the training text gives 219,801 tokens, exactly the trainer's count, and all 25,670 distinct words decode back to themselves; 52 MB/s with a word cache.
+
+```
+encoder on the training text: 219801 tokens, exactly the trainer's final state; every one of 25670 words decodes back to itself
+202651 words in order: 52 MB/s with the word cache (87% of lookups hit it), 0.8 MB/s without
+```
+
+**Teaches:** a second instantiation of the `Map` template, `explicit` constructors, `try_emplace` as lookup-or-insert.
+
+**How it works**
+
+- A merge only creates pairs that involve its new symbol, whose merges all come later, so the lowest-ranked pair present is always the next merge the trainer would have applied.
+- `vocab` is built from the merges alone: a merged token's bytes are its two parts' bytes joined.
+- Words are skewed: 87% of lookups are answered from the cache of whole words, which is why it runs at 52 MB/s instead of 0.8.
+
+**Notes**
+
+- The uncached path rescans the word for each merge and is deliberately simple.
+
+**Lines:** 186 of a budget of 350 (iteration 1 was 136 of 350). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
