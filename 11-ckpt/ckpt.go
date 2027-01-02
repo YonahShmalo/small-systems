@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -99,38 +100,117 @@ func Save(ts []Tensor, s Store) (root Hash, written int, err error) {
 	}
 	var m bytes.Buffer
 	gob.NewEncoder(&m).Encode(es)
-	root = sha256.Sum256(m.Bytes())
+	root, _ = tree(leaves(es), 0)
 	put(root, m.Bytes())
 	return
 }
 
 // Every chunk is hashed again on the way back: a flipped bit anywhere cannot pass.
-func Restore(root Hash, s Store) ([]Tensor, error) {
-	get := func(h Hash) ([]byte, error) {
+func read(s Store, e Entry) ([]byte, error) {
+	data := make([]byte, 0, e.Size)
+	for _, h := range e.Chunks {
 		b, err := s.Get(h)
 		if err == nil && sha256.Sum256(b) != h {
 			err = fmt.Errorf("chunk %x is corrupt", h[:6])
 		}
-		return b, err
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, b...)
 	}
-	m, err := get(root)
-	if err != nil {
-		return nil, err
+	return data, nil
+}
+
+func manifest(root Hash, s Store) (es []Entry, err error) {
+	m, err := s.Get(root)
+	if err == nil {
+		err = gob.NewDecoder(bytes.NewReader(m)).Decode(&es)
 	}
-	var es []Entry
-	gob.NewDecoder(bytes.NewReader(m)).Decode(&es)
+	if r, _ := tree(leaves(es), 0); err == nil && r != root {
+		err = errors.New("manifest does not match its root")
+	}
+	return
+}
+
+func Restore(root Hash, s Store) ([]Tensor, error) {
+	es, err := manifest(root, s)
 	ts := make([]Tensor, len(es))
 	for i, e := range es {
-		ts[i] = Tensor{e.Name, make([]byte, 0, e.Size)}
-		for _, h := range e.Chunks {
-			b, err := get(h)
-			if err != nil {
-				return nil, err
-			}
-			ts[i].Data = append(ts[i].Data, b...)
+		if ts[i].Name = e.Name; err == nil {
+			ts[i].Data, err = read(s, e)
 		}
 	}
-	return ts, nil
+	return ts, err
+}
+
+// Iteration 2: prove one layer with a handful of hashes. The root is no longer the hash of the
+// whole list but the top of a hash tree over its entries, so an entry plus its sibling hashes on
+// the way up is enough to tie it to the root. Whoever trusts the root can fetch one tensor and
+// check it without seeing the rest of the checkpoint.
+type Proof struct {
+	E    Entry
+	I, N int // which leaf, of how many
+	Path []Hash
+}
+
+func node(l, r Hash) Hash { return sha256.Sum256(append(append([]byte{1}, l[:]...), r[:]...)) }
+
+func leaves(es []Entry) []Hash {
+	hs := make([]Hash, len(es))
+	for i, e := range es {
+		b := bytes.NewBuffer([]byte{0}) // leaves and inner nodes are hashed differently, so neither can pose as the other
+		gob.NewEncoder(b).Encode(e)
+		hs[i] = sha256.Sum256(b.Bytes())
+	}
+	return hs
+}
+
+// tree folds a level into its root, collecting leaf i's siblings on the way. An odd one out moves up as it is.
+func tree(level []Hash, i int) (root Hash, path []Hash) {
+	for ; len(level) > 1; i /= 2 {
+		if i^1 < len(level) {
+			path = append(path, level[i^1])
+		}
+		next := make([]Hash, 0, (len(level)+1)/2)
+		for j := 0; j+1 < len(level); j += 2 {
+			next = append(next, node(level[j], level[j+1]))
+		}
+		if len(level)%2 == 1 {
+			next = append(next, level[len(level)-1])
+		}
+		level = next
+	}
+	return level[0], path
+}
+
+func Prove(root Hash, name string, s Store) (Proof, error) {
+	es, err := manifest(root, s)
+	i := slices.IndexFunc(es, func(e Entry) bool { return e.Name == name })
+	if err != nil || i < 0 {
+		return Proof{}, errors.Join(err, errors.New("no such tensor"))
+	}
+	_, path := tree(leaves(es), i)
+	return Proof{es[i], i, len(es), path}, nil
+}
+
+// Fetch climbs from the entry to the root, then reads the tensor, hashing each chunk as Restore does.
+func Fetch(root Hash, p Proof, s Store) ([]byte, error) {
+	h, path := leaves([]Entry{p.E})[0], p.Path
+	for i, n := p.I, p.N; n > 1; i, n = i/2, (n+1)/2 {
+		if i^1 >= n || len(path) == 0 {
+			continue
+		}
+		if i%2 == 0 {
+			h = node(h, path[0])
+		} else {
+			h = node(path[0], h)
+		}
+		path = path[1:]
+	}
+	if h != root {
+		return nil, errors.New("proof does not lead to this root")
+	}
+	return read(s, p.E)
 }
 
 func check(cond bool, msg string) {
@@ -177,12 +257,21 @@ func main() {
 			s, full>>20, mbps, float64(delta)/(1<<20), 100*float64(delta)/float64(full), float64(2*full>>20)/time.Since(t0).Seconds())
 
 		if m, ok := s.(Mem); ok {
-			var es []Entry
-			gob.NewDecoder(bytes.NewReader(m[root])).Decode(&es)
+			p, err := Prove(root, "layer63", s)
+			got, err2 := Fetch(root, p, s)
+			check(err == nil && err2 == nil && bytes.Equal(got, tuned[63].Data), "fetch with proof")
+			_, err = Fetch(base, p, s)
+			check(err != nil, "a proof for one checkpoint passed for another")
+			path := len(p.Path)
+			p.Path[2][7] ^= 1 // one bit of the proof
+			_, err = Fetch(root, p, s)
+			check(err != nil, "a tampered proof passed")
+			fmt.Printf("one layer of %d fetched and proven against the root with %d hashes (%d bytes); the proof fails against the other checkpoint, and with one bit changed\n", p.N, path, 32*path)
+			es, _ := manifest(root, s)
 			h := es[5].Chunks[2]
 			m[h] = bytes.Clone(m[h])
 			m[h][12345] ^= 1
-			_, err := Restore(root, s)
+			_, err = Restore(root, s)
 			check(err != nil, "corruption went unnoticed")
 			fmt.Println("one bit flipped in one stored chunk:", err)
 		}

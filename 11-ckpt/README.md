@@ -30,4 +30,27 @@ this binary: 2.3 MB, no dependencies
 
 - Saving runs at 2,404 MiB/s into memory and 1,824 MiB/s into a directory; the binary is 2.3 MB.
 
-**Lines:** 194 of a budget of 250. A 40-second explainer is in [`short.mp4`](short.mp4).
+## Iteration 2: prove one layer with six hashes
+
+The root becomes the top of a hash tree over the manifest's entries. An entry plus its sibling hashes on the way up ties it to the root, so one tensor can be fetched and verified without the rest of the checkpoint.
+
+**Result** (same machine, 2027-01-02): One layer of 64 is fetched and proven against the root with 6 hashes (192 bytes); the proof is rejected against the other checkpoint and with one bit changed.
+
+```
+one layer of 64 fetched and proven against the root with 6 hashes (192 bytes); the proof fails against the other checkpoint, and with one bit changed
+```
+
+**Teaches:** named results, closures over errors, `slices.IndexFunc`, byte-level hashing.
+
+**How it works**
+
+- `tree` folds the entry hashes pairwise into a root and collects one leaf's siblings. An odd one out moves up unchanged.
+- `Fetch` climbs from the entry to the root using the proof, refuses on a mismatch, then reads the tensor with the same per-chunk check as `Restore`.
+- Leaves and inner nodes are hashed with different prefixes so one cannot pass for the other.
+
+**Notes**
+
+- The root's definition changed, so iteration 1 checkpoints are not readable by iteration 2.
+- This iteration is over the first budget of 250 lines; its budget is 300.
+
+**Lines:** 283 of a budget of 300 (iteration 1 was 194 of 250). Explainers: [`short.mp4`](short.mp4) and [`short2.mp4`](short2.mp4). The numbers under iteration 1 are from its own run on 2026-12-31.
